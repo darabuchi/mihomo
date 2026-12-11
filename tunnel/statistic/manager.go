@@ -2,6 +2,7 @@ package statistic
 
 import (
 	"os"
+	"sync"
 	"time"
 
 	"github.com/metacubex/mihomo/common/atomic"
@@ -21,8 +22,6 @@ func init() {
 		downloadTotal: atomic.NewInt64(0),
 		pid:           int32(os.Getpid()),
 	}
-
-	go DefaultManager.handle()
 }
 
 type Manager struct {
@@ -35,6 +34,9 @@ type Manager struct {
 	downloadTotal atomic.Int64
 	pid           int32
 	memory        uint64
+	// blipOnce starts the 1s rate ticker on the first Now() call, so processes
+	// that never read rates do not wake every second (hotarubi idle CPU).
+	blipOnce sync.Once
 }
 
 func (m *Manager) Join(c Tracker) {
@@ -69,6 +71,7 @@ func (m *Manager) PushDownloaded(size int64) {
 }
 
 func (m *Manager) Now() (up int64, down int64) {
+	m.blipOnce.Do(func() { go m.handle() })
 	return m.uploadBlip.Load(), m.downloadBlip.Load()
 }
 
