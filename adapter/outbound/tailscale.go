@@ -239,30 +239,66 @@ func (t *Tailscale) watchBackendState() {
 
 	backendInitialized := false
 	exitNodeNeedsStatus := tailscaleExitNodeNeedsStatus(t.option)
+	exitNodeApplied := !exitNodeNeedsStatus
+	// 持续监听到出口关闭：登录网址与状态变化要一直推给宿主（未登录时 BrowseToURL 晚于首个状态到达）。
+	var state ipn.State
+	authURL := ""
 	for {
 		n, err := watcher.Next()
 		if err != nil {
 			t.setBackendInitialized(err)
 			return
 		}
+		if n.BrowseToURL != nil {
+			authURL = *n.BrowseToURL
+			t.reportStatus(state, authURL)
+		}
 		if n.State == nil {
 			continue
 		}
+		state = *n.State
+		if state != ipn.NeedsLogin && state != ipn.NoState && state != ipn.Starting {
+			authURL = ""
+		}
+		t.reportStatus(state, authURL)
 
-		if *n.State != ipn.NoState && !backendInitialized {
+		if state != ipn.NoState && !backendInitialized {
 			t.setBackendInitialized(nil)
 			backendInitialized = true
-			if !exitNodeNeedsStatus {
-				return
-			}
 		}
-		if exitNodeNeedsStatus && *n.State == ipn.Running {
+		if !exitNodeApplied && state == ipn.Running {
+			exitNodeApplied = true
 			if err := t.applyExitNodePrefs(t.ctx); err != nil {
 				log.Warnln("[Tailscale](%s) set exit node failed: %v", t.Name(), err)
 			}
-			return
 		}
 	}
+}
+
+// tailscaleStatusState 把 ipn.State 映射成 NetworkState*；NoState 视为启动中。
+func tailscaleStatusState(state ipn.State) string {
+	switch state {
+	case ipn.NeedsLogin:
+		return NetworkStateNeedsLogin
+	case ipn.NeedsMachineAuth:
+		return NetworkStateNeedsMachineAuth
+	case ipn.Running:
+		return NetworkStateRunning
+	case ipn.Stopped:
+		return NetworkStateStopped
+	default:
+		return NetworkStateStarting
+	}
+}
+
+// reportStatus 向宿主报告状态；authURL 非空表示登录网址更新（状态沿用当前 state，
+// 此时若仍是 NoState 按需要登录处理：BrowseToURL 只在要求登录时下发）。
+func (t *Tailscale) reportStatus(state ipn.State, authURL string) {
+	s := NetworkStatus{Kind: NetworkKindTailscale, Name: t.Name(), State: tailscaleStatusState(state), AuthURL: authURL, Message: state.String()}
+	if authURL != "" && (state == ipn.NoState || state == ipn.Starting) {
+		s.State = NetworkStateNeedsLogin
+	}
+	reportNetworkStatus(s)
 }
 
 func (t *Tailscale) setBackendInitialized(err error) {

@@ -625,6 +625,11 @@ func (z *ZeroTier) ensureStarted(ctx context.Context) error {
 	}
 }
 
+// reportStatus 向宿主报告 ZeroTier 网络授权状态；调用方不持 stateMu。
+func (z *ZeroTier) reportStatus(state, authURL, message string) {
+	reportNetworkStatus(NetworkStatus{Kind: NetworkKindZeroTier, Name: z.Name(), State: state, AuthURL: authURL, Message: message})
+}
+
 func (z *ZeroTier) notifyStateLocked() {
 	close(z.stateCh)
 	z.stateCh = make(chan struct{})
@@ -706,6 +711,7 @@ func (z *ZeroTier) handleNodeEvent(source *zeroTierRuntime, event ZT.Event) {
 		if !z.clearLoggedNetworkFailure(source) {
 			return
 		}
+		z.reportStatus(NetworkStateRunning, "", "network configuration ready")
 		if ZT.IsAdHocNetworkID(event.NetworkID) {
 			log.Infoln("[ZeroTier](%s) network %016x ad-hoc configuration created", z.Name(), event.NetworkID)
 		} else {
@@ -722,6 +728,7 @@ func (z *ZeroTier) handleNodeEvent(source *zeroTierRuntime, event ZT.Event) {
 		}
 	case ZT.EventNetworkAccessDenied:
 		networkErr := errors.New("ZeroTier network access denied")
+		z.reportStatus(NetworkStateAccessDenied, "", networkErr.Error())
 		if shouldLog := z.invalidateNetwork(source, networkErr, "", false); shouldLog {
 			log.Warnln("[ZeroTier](%s) network %016x access denied", z.Name(), event.NetworkID)
 		}
@@ -732,6 +739,7 @@ func (z *ZeroTier) handleNodeEvent(source *zeroTierRuntime, event ZT.Event) {
 		} else {
 			networkErr = errors.New("ZeroTier network not found or controller unsupported")
 		}
+		z.reportStatus(NetworkStateNotFound, "", networkErr.Error())
 		if shouldLog := z.invalidateNetwork(source, networkErr, "", false); shouldLog {
 			log.Warnln("[ZeroTier](%s) network %016x: %v", z.Name(), event.NetworkID, networkErr)
 		}
@@ -744,10 +752,12 @@ func (z *ZeroTier) handleNodeEvent(source *zeroTierRuntime, event ZT.Event) {
 			}
 			return
 		}
+		z.reportStatus(NetworkStateAuthRequired, authURL, "network authentication required")
 		if shouldLog := z.invalidateNetwork(source, nil, authURL, false); shouldLog {
 			log.Infoln("[ZeroTier](%s) network %016x authentication required; complete login at %s", z.Name(), event.NetworkID, authURL)
 		}
 	case ZT.EventNetworkLeft:
+		z.reportStatus(NetworkStateLeft, "", "network was left")
 		if shouldLog := z.invalidateNetwork(source, errors.New("ZeroTier network was left"), "", false); shouldLog {
 			log.Warnln("[ZeroTier](%s) network %016x was left", z.Name(), event.NetworkID)
 		}
